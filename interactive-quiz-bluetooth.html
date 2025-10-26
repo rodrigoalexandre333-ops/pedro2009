@@ -1,0 +1,526 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no" />
+  <title>Quiz Interativo — Import via Bluetooth</title>
+  <style>
+    :root{
+      --bg:#000;
+      --card:#0b0b0b;
+      --muted:#c4c4c4;
+      --oxford:#0b3d91;
+      --good:#4ade80;
+      --bad:#f87171;
+      --navy:#001f3f;
+      --charcoal:#2b2f33;
+      --focus-outline:4px solid rgba(11,61,145,0.45);
+    }
+    html,body{height:100%;margin:0;background:var(--bg);color:#fff;font-family: 'Segoe UI', Roboto, Arial, Helvetica, sans-serif}
+    body{display:flex;align-items:center;justify-content:center;padding:20px}
+    .quiz-container{
+      width:100%;max-width:1200px;background:var(--card);padding:20px;border-radius:12px;box-shadow:0 8px 30px rgba(0,0,0,.7)
+    }
+    #topbar{display:flex;gap:12px;align-items:center;margin-bottom:16px}
+    #progressBar{flex:1;height:14px;background:#222;border-radius:10px;overflow:hidden}
+    #progressFill{height:100%;width:0;background:linear-gradient(90deg,var(--good),#16a34a);transition:width .4s ease}
+    #status{min-width:260px;text-align:right;color:var(--muted);font-size:0.95rem}
+
+    .question{font-size:1.38rem;margin:12px 0;padding:18px;border-radius:10px;background:linear-gradient(180deg, rgba(0,31,63,0.98), rgba(0,25,51,0.95));line-height:1.3}
+    .options{display:flex;flex-direction:column;gap:12px;margin-top:12px}
+    .options button{background:var(--charcoal);border:0;padding:16px;border-radius:12px;text-align:left;color:#fff;font-size:1.05rem;cursor:pointer;box-shadow:0 6px 16px rgba(0,0,0,0.6)}
+    .options button:focus{outline:none;box-shadow:var(--focus-outline)}
+    .options button.green{background:linear-gradient(180deg,#0a3 #042814)}
+    .options button.red{background:linear-gradient(180deg,#520f0f,#2a0b0b)}
+
+    #controls{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;margin-top:16px}
+    button.control{background:var(--oxford);color:#fff;border:0;padding:12px 18px;border-radius:10px;cursor:pointer;min-width:150px}
+    button.control:focus{outline:none;box-shadow:var(--focus-outline)}
+
+    #importBox{display:none;width:100%;margin-top:12px;padding:12px;border-radius:8px;background:#000;border:1px solid #222;color:#fff;min-height:120px;font-size:0.95rem}
+    #message{display:none;margin-top:10px;padding:10px;border-radius:8px}
+    #message.success{background:#06351a;color:#bff7d5;border:1px solid #064e2b}
+    #message.error{background:#2b0710;color:#fdd;border:1px solid #5b0b0f}
+
+    /* Bluetooth status UI */
+    #btPanel{display:none;margin-top:12px;padding:12px;border-radius:8px;background:rgba(255,255,255,0.02);border:1px solid rgba(255,255,255,0.03)}
+    #btLog{white-space:pre-wrap;color:var(--muted);font-size:0.95rem}
+
+    /* modal for instructions */
+    .modal{display:none;position:fixed;left:0;top:0;width:100%;height:100%;align-items:center;justify-content:center;background:rgba(0,0,0,0.85);z-index:999}
+    .modalBox{background:var(--card);padding:18px;border-radius:10px;width:min(92vw,900px);color:#fff}
+    .modalBox h3{margin-top:0}
+    .closeBtn{background:var(--oxford);color:#fff;border:0;padding:8px 12px;border-radius:8px;cursor:pointer}
+
+    @media (max-width:900px){
+      .question{font-size:1.05rem}
+      .options button{font-size:0.95rem;padding:12px}
+      button.control{min-width:120px;padding:10px 12px}
+    }
+  </style>
+</head>
+<body>
+  <div class="quiz-container" role="application" aria-labelledby="status">
+    <div id="topbar">
+      <div id="progressBar" aria-hidden="true"><div id="progressFill" aria-hidden="true"></div></div>
+      <div id="status">Use as setas ↑ ↓ e OK. Pressione ▶ Iniciar para começar.</div>
+    </div>
+
+    <div id="quiz" aria-live="polite"></div>
+
+    <div id="controls" role="toolbar" aria-label="Controles">
+      <button id="playBtn" class="control">▶ Iniciar Teste</button>
+      <button id="importToggle" class="control">📥 Importar (JSON)</button>
+      <button id="importConfirm" class="control" style="display:none">⬇️ Confirmar Importação</button>
+      <button id="importBluetooth" class="control">🟦 Importar via Bluetooth</button>
+      <button id="exportBtn" class="control">⬆️ Exportar Questões</button>
+      <button id="exportStateBtn" class="control">⬆️ Exportar Estado</button>
+      <button id="resetBtn" class="control">⟲ Reiniciar</button>
+      <button id="helpBtn" class="control">❔ Instruções</button>
+    </div>
+
+    <textarea id="importBox" placeholder='Cole aqui o JSON (array de questões)'></textarea>
+
+    <div id="btPanel">
+      <div><strong>Bluetooth:</strong> <span id="btStatus">Inativo</span></div>
+      <div id="btLog"></div>
+      <div style="margin-top:8px">
+        <button id="btDisconnect" class="control" style="background:#444;min-width:120px">Desconectar</button>
+      </div>
+    </div>
+
+    <div id="message" role="status" aria-live="polite"></div>
+    <div id="resultsSummary" aria-live="polite" style="margin-top:12px"></div>
+  </div>
+
+  <div id="helpModal" class="modal" role="dialog" aria-modal="true" aria-hidden="true">
+    <div class="modalBox">
+      <h3>Importar via Bluetooth — instruções</h3>
+      <p>Este recurso usa Web Bluetooth API (navegadores que suportam Web Bluetooth, em HTTPS). O fluxo esperado:</p>
+      <ol>
+        <li>No celular, use um app capaz de atuar como periférico BLE (ex.: "nRF Connect" em modo Peripheral — ou um app personalizado) ou um periférico que exponha um serviço UART (Nordic UART Service).</li>
+        <li>Configure no app do celular um serviço que envie o JSON das questões por notificações ou writes em uma característica (texto UTF-8). Ao final do JSON, envie o marcador <code>&lt;EOF&gt;</code> (exactamente) para indicar fim do payload.</li>
+        <li>No TV, pressione "Importar via Bluetooth" e selecione o dispositivo. A página receberá as notificações em tempo real, montará o texto até o marcador <code>&lt;EOF&gt;</code> e importará automaticamente.</li>
+      </ol>
+      <p>Se preferir, exporte o JSON por arquivo (botão Exportar) ou cole diretamente no campo de import (Importar JSON).</p>
+      <div style="margin-top:12px">
+        <button id="closeHelp" class="closeBtn">Fechar</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ======= Simple quiz core (keeps behavior from previous versions) =======
+    const defaultQuestions = [
+      {"text":"Os papéis de trabalho, que são a documentação da auditoria, devem ser elaborados exclusivamente em meio eletrônico.","options":["A) Sim","B) Não"],"correct":1,"explanation":"Os papéis de trabalho podem ser elaborados tanto em meio físico quanto em meio eletrônico."}
+    ];
+
+    let originalQuestions = [];
+    let questions = [];
+    let currentIndex = 0;
+    let results = [];
+    let testStarted = false;
+
+    const quizContainer = document.getElementById('quiz');
+    const playBtn = document.getElementById('playBtn');
+    const importToggle = document.getElementById('importToggle');
+    const importBox = document.getElementById('importBox');
+    const importConfirm = document.getElementById('importConfirm');
+    const importBluetooth = document.getElementById('importBluetooth');
+    const exportBtn = document.getElementById('exportBtn');
+    const exportStateBtn = document.getElementById('exportStateBtn');
+    const resetBtn = document.getElementById('resetBtn');
+    const helpBtn = document.getElementById('helpBtn');
+    const messageBox = document.getElementById('message');
+    const resultsSummary = document.getElementById('resultsSummary');
+    const btPanel = document.getElementById('btPanel');
+    const btStatus = document.getElementById('btStatus');
+    const btLog = document.getElementById('btLog');
+    const btDisconnect = document.getElementById('btDisconnect');
+
+    const helpModal = document.getElementById('helpModal');
+    const closeHelp = document.getElementById('closeHelp');
+
+    function showMessage(text, type='success', timeout=3500){
+      messageBox.textContent = text;
+      messageBox.className = type==='error' ? 'error' : 'success';
+      messageBox.style.display = 'block';
+      if (timeout>0){ clearTimeout(messageBox._t); messageBox._t = setTimeout(()=> messageBox.style.display='none', timeout); }
+    }
+    function hideMessage(){ messageBox.style.display='none'; clearTimeout(messageBox._t); }
+
+    function deepCopy(o){ return JSON.parse(JSON.stringify(o)); }
+    function shuffleArray(a){ for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]} return a }
+
+    function validateQuestionObject(obj, idx){
+      if (typeof obj !== 'object' || obj === null) return `Questão ${idx+1}: deve ser um objeto`;
+      if (!obj.text || typeof obj.text !== 'string') return `Questão ${idx+1}: "text" obrigatório (string)`;
+      if (!Array.isArray(obj.options) || obj.options.length < 2) return `Questão ${idx+1}: "options" deve ser array com ≥2 strings`;
+      if (!obj.options.every(s => typeof s === 'string')) return `Questão ${idx+1}: todos os options devem ser strings`;
+      if (!Number.isInteger(obj.correct)) return `Questão ${idx+1}: "correct" deve ser índice inteiro`;
+      if (obj.correct < 0 || obj.correct >= obj.options.length) return `Questão ${idx+1}: "correct" fora do intervalo`;
+      if (obj.explanation && typeof obj.explanation !== 'string') return `Questão ${idx+1}: "explanation" deve ser string`;
+      return null;
+    }
+    function validateQuestionsArray(arr){
+      if (!Array.isArray(arr)) return 'JSON deve ser um array de questões';
+      if (arr.length === 0) return 'Array de questões está vazio';
+      for (let i=0;i<arr.length;i++){
+        const e = validateQuestionObject(arr[i], i);
+        if (e) return e;
+      }
+      return null;
+    }
+
+    // Rendering
+    function updateProgress(){
+      const total = questions.length || 1;
+      const answered = results.filter(r=>r!==null).length;
+      const percent = Math.round((answered/total)*100);
+      document.getElementById('progressFill').style.width = percent+'%';
+    }
+
+    function clearQuiz(){ quizContainer.innerHTML = ''; }
+
+    function renderQuestion(){
+      if (!questions || questions.length===0){ clearQuiz(); const p=document.createElement('p'); p.className='gray'; p.textContent='Nenhuma questão disponível.'; quizContainer.appendChild(p); return; }
+      if (currentIndex >= questions.length){ showResults(); return; }
+      updateProgress();
+      const q = questions[currentIndex];
+      clearQuiz();
+      const en = document.createElement('div'); en.className='question'; en.textContent=q.text; quizContainer.appendChild(en);
+      const opts = document.createElement('div'); opts.className='options';
+      q.options.forEach((opt,i)=>{
+        const btn=document.createElement('button');
+        btn.type='button'; btn.textContent=opt; btn.addEventListener('click', ()=> checkAnswer(i));
+        opts.appendChild(btn);
+      });
+      quizContainer.appendChild(opts);
+    }
+
+    function showResults(){
+      document.getElementById('progressFill').style.width='100%';
+      let correctCount = results.filter(r=>r==='green').length;
+      resultsSummary.innerHTML = `<div>Acertos: <strong>${correctCount}</strong> / ${questions.length}</div>`;
+      clearQuiz();
+      const title=document.createElement('h3'); title.textContent='Resultado do Último Teste'; quizContainer.appendChild(title);
+      questions.forEach((q,i)=>{
+        const row=document.createElement('div'); row.style.margin='6px 0';
+        const mark=document.createElement('span'); mark.className = results[i]||'gray'; mark.textContent=(i+1)+'. ';
+        row.appendChild(mark); const txt=document.createElement('span'); txt.textContent=q.text; row.appendChild(txt);
+        quizContainer.appendChild(row);
+      });
+    }
+
+    function checkAnswer(selected){
+      const q = questions[currentIndex];
+      const isCorrect = selected === q.correct;
+      results[currentIndex] = isCorrect ? 'green' : 'red';
+      showMessage(isCorrect ? '✔ Correto — ' + (q.explanation || '') : '✖ Errado — ' + (q.explanation || ''), isCorrect ? 'success' : 'error', 2500);
+      setTimeout(()=>{
+        currentIndex++;
+        if (currentIndex >= questions.length) showResults(); else renderQuestion();
+      }, 1400);
+    }
+
+    // Controls
+    playBtn.addEventListener('click', ()=>{
+      if (!originalQuestions || originalQuestions.length===0) originalQuestions = defaultQuestions.map(q=>deepCopy(q));
+      questions = originalQuestions.map(q=>deepCopy(q));
+      shuffleArray(questions);
+      results = Array(questions.length).fill(null);
+      currentIndex = 0;
+      testStarted = true;
+      renderQuestion();
+      hideMessage();
+    });
+
+    importToggle.addEventListener('click', ()=>{
+      const visible = importBox.style.display === 'block';
+      importBox.style.display = visible ? 'none' : 'block';
+      importConfirm.style.display = visible ? 'none' : 'inline-block';
+    });
+
+    importConfirm.addEventListener('click', ()=>{
+      const text = importBox.value.trim();
+      if (!text) { showMessage('Cole o JSON antes de confirmar', 'error', 3000); return; }
+      let parsed;
+      try { parsed = JSON.parse(text); } catch(e){ showMessage('JSON inválido: '+e.message,'error',4000); return; }
+      const v = validateQuestionsArray(parsed);
+      if (v){ showMessage('Importação inválida: '+v,'error',5000); return; }
+      originalQuestions = parsed.map(q=>deepCopy(q));
+      questions = originalQuestions.map(q=>deepCopy(q));
+      results = Array(questions.length).fill(null);
+      currentIndex = 0;
+      importBox.style.display='none'; importConfirm.style.display='none';
+      showMessage('Questões importadas e prontas', 'success', 2500);
+      renderQuestion();
+    });
+
+    exportBtn.addEventListener('click', ()=>{
+      const data = originalQuestions && originalQuestions.length ? originalQuestions : defaultQuestions;
+      const blob = new Blob([JSON.stringify(data, null, 2)], {type: 'application/json'});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a'); a.href = url; a.download = 'quiz-questions.json'; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+      showMessage('Download iniciado (se suportado pelo navegador)', 'success', 3000);
+    });
+
+    exportStateBtn.addEventListener('click', ()=>{
+      const state = { timestamp:new Date().toISOString(), originalQuestions: originalQuestions||defaultQuestions, questions, currentIndex, results, testStarted };
+      const blob = new Blob([JSON.stringify(state, null, 2)], {type: 'application/json'});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a'); a.href = url; a.download = 'quiz-state.json'; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+      showMessage('Download do estado iniciado (se suportado)', 'success', 3000);
+    });
+
+    resetBtn.addEventListener('click', ()=>{
+      originalQuestions = defaultQuestions.map(q=>deepCopy(q));
+      questions = originalQuestions.map(q=>deepCopy(q));
+      results = Array(questions.length).fill(null);
+      currentIndex = 0;
+      testStarted = false;
+      document.getElementById('progressFill').style.width='0%';
+      resultsSummary.innerHTML='';
+      showMessage('Quiz reiniciado', 'success', 1800);
+      renderQuestion();
+    });
+
+    helpBtn.addEventListener('click', ()=>{ helpModal.style.display='flex'; helpModal.setAttribute('aria-hidden','false'); });
+    closeHelp.addEventListener('click', ()=>{ helpModal.style.display='none'; helpModal.setAttribute('aria-hidden','true'); });
+
+    // ======= Bluetooth import =======
+    // We'll accept devices that expose either Nordic UART Service (NUS) or a custom service.
+    // The sender (phone/peripheral) should send JSON text fragments and then the literal marker "<EOF>" to indicate end.
+    // We support receiving via notifications (preferred) or one-shot read if available.
+
+    const NUS_SERVICE = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+    const NUS_RX_CHAR = '6e400002-b5a3-f393-e0a9-e50e24dcca9e'; // write (from client)
+    const NUS_TX_CHAR = '6e400003-b5a3-f393-e0a9-e50e24dcca9e'; // notify (peripheral -> client)
+
+    // Custom service example (optional)
+    const CUSTOM_SERVICE = '0000feed-0000-1000-8000-00805f9b34fb';
+    const CUSTOM_CHAR = '0000beef-0000-1000-8000-00805f9b34fb';
+
+    let bleDevice = null;
+    let bleServer = null;
+    let bleCharacteristic = null;
+    let btBuffer = ''; // accumulate chunks
+    const EOF_MARKER = '<EOF>';
+
+    function logBt(msg){
+      btLog.textContent = (new Date()).toLocaleTimeString() + ' — ' + msg + '\n' + btLog.textContent;
+    }
+
+    async function startBluetoothImport(){
+      if (!navigator.bluetooth) {
+        showMessage('Web Bluetooth API não suportada neste navegador.', 'error', 6000);
+        return;
+      }
+      try {
+        hideMessage();
+        btPanel.style.display='block';
+        btStatus.textContent='Solicitando dispositivo...';
+        logBt('Solicitando permissões ao usuário');
+        // request device (accept all, but request optional services)
+        bleDevice = await navigator.bluetooth.requestDevice({
+          // Use acceptAllDevices so user can pick almost any device; optionalServices includes services we want to access
+          acceptAllDevices: true,
+          optionalServices: [NUS_SERVICE, CUSTOM_SERVICE, 'battery_service']
+        });
+        if (!bleDevice) {
+          btStatus.textContent='Nenhum dispositivo selecionado';
+          logBt('Nenhum dispositivo selecionado');
+          return;
+        }
+        btStatus.textContent = `Selecionado: ${bleDevice.name || 'sem nome'}`;
+        logBt(`Conectando a ${bleDevice.name || bleDevice.id} ...`);
+        bleDevice.addEventListener('gattserverdisconnected', onBtDisconnected);
+        bleServer = await bleDevice.gatt.connect();
+        if (!bleServer) throw new Error('Falha ao conectar GATT');
+        logBt('Conexão GATT estabelecida');
+        // try NUS first
+        let service = null;
+        try {
+          service = await bleServer.getPrimaryService(NUS_SERVICE);
+          logBt('Serviço NUS encontrado');
+          // prefer TX characteristic (notify)
+          try {
+            bleCharacteristic = await service.getCharacteristic(NUS_TX_CHAR);
+            logBt('Característica NUS TX encontrada (notificações)');
+            await startNotifications(bleCharacteristic);
+            btStatus.textContent='Conectado (NUS) — aguardando dados...';
+            return;
+          } catch (e) {
+            logBt('NUS TX não disponível: ' + e.message);
+          }
+        } catch (e) {
+          logBt('NUS não disponível: ' + (e.message || e));
+        }
+
+        // try custom service
+        try {
+          service = await bleServer.getPrimaryService(CUSTOM_SERVICE);
+          logBt('Serviço custom encontrado');
+          try {
+            bleCharacteristic = await service.getCharacteristic(CUSTOM_CHAR);
+            logBt('Característica custom encontrada');
+            if (bleCharacteristic.properties.notify) {
+              await startNotifications(bleCharacteristic);
+              btStatus.textContent='Conectado (custom) — aguardando dados...';
+              return;
+            } else if (bleCharacteristic.properties.read) {
+              btStatus.textContent='Conectado (custom) — leitura disponível';
+              const value = await bleCharacteristic.readValue();
+              handleChunk(value);
+              return;
+            } else {
+              logBt('Característica custom não suporta notify/read');
+            }
+          } catch(e){ logBt('Falha ao obter característica custom: '+e.message); }
+        } catch(e){ logBt('Serviço custom não disponível'); }
+
+        // fallback: try any available service/characteristic that supports notify/read
+        logBt('Tentando localizar característica notificável em serviços opcionais...');
+        const services = await bleServer.getPrimaryServices();
+        for (const s of services) {
+          try {
+            const chars = await s.getCharacteristics();
+            for (const c of chars) {
+              if (c.properties.notify) {
+                bleCharacteristic = c;
+                logBt(`Usando característica ${c.uuid} (notify) do serviço ${s.uuid}`);
+                await startNotifications(bleCharacteristic);
+                btStatus.textContent='Conectado — aguardando dados...';
+                return;
+              }
+              if (c.properties.read && !bleCharacteristic) {
+                // keep a readable char as fallback
+                bleCharacteristic = c;
+              }
+            }
+          } catch(e){ /* ignore */ }
+        }
+        if (bleCharacteristic && bleCharacteristic.properties.read) {
+          btStatus.textContent='Conectado — lendo característica (fallback)';
+          const value = await bleCharacteristic.readValue();
+          handleChunk(value);
+          return;
+        }
+
+        btStatus.textContent='Conectado, mas nenhuma característica utilizável encontrada';
+        logBt('Nenhuma característica notify/read encontrada. Tente usar um app periférico que exponha NUS ou um char notificável.');
+      } catch (err) {
+        console.error(err);
+        showMessage('Erro Bluetooth: ' + (err.message || err), 'error', 6000);
+        btStatus.textContent='Erro';
+        logBt('Erro: ' + (err.message || err));
+      }
+    }
+
+    async function startNotifications(characteristic){
+      try {
+        await characteristic.startNotifications();
+        characteristic.addEventListener('characteristicvaluechanged', onCharacteristicValueChanged);
+        logBt('Notificações iniciadas na característica ' + characteristic.uuid);
+      } catch (e) {
+        logBt('Falha ao iniciar notificações: ' + e.message);
+        throw e;
+      }
+    }
+
+    function onCharacteristicValueChanged(event){
+      const value = event.target.value;
+      handleChunk(value);
+    }
+
+    function handleChunk(dataView){
+      // decode UTF-8 from DataView
+      try {
+        const decoder = new TextDecoder('utf-8');
+        const chunk = decoder.decode(dataView);
+        logBt('Recebido chunk: ' + (chunk.length>200 ? (chunk.slice(0,200)+'...') : chunk));
+        btBuffer += chunk;
+        // check for EOF marker
+        const idx = btBuffer.indexOf(EOF_MARKER);
+        if (idx !== -1){
+          const jsonText = btBuffer.slice(0, idx);
+          btBuffer = btBuffer.slice(idx + EOF_MARKER.length); // keep rest (if any)
+          processBluetoothJson(jsonText);
+        }
+      } catch (e){
+        logBt('Erro ao decodificar chunk: ' + e.message);
+      }
+    }
+
+    function processBluetoothJson(jsonText){
+      btStatus.textContent = 'Recebido payload. Validando...';
+      try {
+        const parsed = JSON.parse(jsonText);
+        const v = validateQuestionsArray(parsed);
+        if (v){ showMessage('JSON recebido inválido: ' + v, 'error', 6000); btStatus.textContent='Payload inválido'; return; }
+        originalQuestions = parsed.map(q=>deepCopy(q));
+        questions = originalQuestions.map(q=>deepCopy(q));
+        results = Array(questions.length).fill(null);
+        currentIndex = 0;
+        testStarted = false;
+        showMessage('Importação via Bluetooth bem-sucedida', 'success', 3500);
+        btStatus.textContent='Importado';
+        renderQuestion();
+      } catch(e){
+        showMessage('Falha ao processar JSON: ' + (e.message || e), 'error', 6000);
+        btStatus.textContent='Erro ao processar JSON';
+      }
+    }
+
+    function onBtDisconnected(){
+      logBt('Dispositivo desconectado');
+      btStatus.textContent='Desconectado';
+      // clear characteristic handlers
+      try { if (bleCharacteristic) bleCharacteristic.removeEventListener('characteristicvaluechanged', onCharacteristicValueChanged); } catch(e){}
+      bleDevice = null; bleServer = null; bleCharacteristic = null;
+    }
+
+    btDisconnect.addEventListener('click', async ()=>{
+      if (bleDevice && bleDevice.gatt.connected) {
+        logBt('Desconectando...');
+        bleDevice.gatt.disconnect();
+        btStatus.textContent='Desconectado';
+      } else {
+        showMessage('Nenhum dispositivo conectado', 'error', 1800);
+      }
+    });
+
+    importBluetooth.addEventListener('click', async ()=>{
+      // Reset buffer & UI
+      btBuffer = '';
+      btLog.textContent = '';
+      btPanel.style.display='block';
+      btStatus.textContent='Iniciando import Bluetooth...';
+      await startBluetoothImport();
+    });
+
+    // initial load
+    (function init(){
+      originalQuestions = defaultQuestions.map(q=>deepCopy(q));
+      questions = originalQuestions.map(q=>deepCopy(q));
+      results = Array(questions.length).fill(null);
+      renderQuestion();
+    })();
+
+    // accessibility / keyboard navigation simplified for TV remotes
+    document.addEventListener('keydown', (ev)=>{
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        // let buttons handle clicks via focus default
+      }
+      if (ev.key === 'Escape' || ev.key === 'Backspace'){
+        // hide panels
+        importBox.style.display = 'none';
+        importConfirm.style.display = 'none';
+        btPanel.style.display = 'none';
+        helpModal.style.display='none';
+      }
+    });
+
+  </script>
+</body>
+</html>
